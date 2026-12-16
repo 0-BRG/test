@@ -172,66 +172,93 @@ function renderTrimEditor() {
     <h3>Обрезка: ${escapeHtml(s.name)}</h3>
     <div class="trim-row">
       <div class="field">
-        <label>Начало (In), сек</label>
-        <input type="number" id="trimStartNum" step="0.01" min="0" value="${s.trimStart.toFixed(2)}" />
-        <input type="range" id="trimStartRange" step="0.01" min="0" max="${dur}" value="${s.trimStart}" ${hasDur ? '' : 'disabled'} />
+        <label>Начало (In), секунды</label>
+        <input type="number" id="trimStartNum" step="any" min="0" max="${dur || ''}" value="${s.trimStart}" placeholder="0" />
+        <input type="range" id="trimStartRange" step="any" min="0" max="${dur}" value="${s.trimStart}" ${hasDur && dur > 0 ? '' : 'disabled'} />
         <div class="slider-labels"><span>0</span><span>${hasDur ? fmt(dur) : '?'}</span></div>
       </div>
       <div class="field">
-        <label>Конец (Out), сек</label>
-        <input type="number" id="trimEndNum" step="0.01" min="0" value="${(s.trimEnd ?? 0).toFixed(2)}" />
-        <input type="range" id="trimEndRange" step="0.01" min="0" max="${dur}" value="${s.trimEnd ?? 0}" ${hasDur ? '' : 'disabled'} />
+        <label>Конец (Out), секунды</label>
+        <input type="number" id="trimEndNum" step="any" min="0" max="${dur || ''}" value="${s.trimEnd ?? ''}" placeholder="длительность" />
+        <input type="range" id="trimEndRange" step="any" min="0" max="${dur}" value="${s.trimEnd ?? 0}" ${hasDur && dur > 0 ? '' : 'disabled'} />
         <div class="slider-labels"><span>0</span><span>${hasDur ? fmt(dur) : '?'}</span></div>
       </div>
     </div>
-    <div class="note">Длительность фрагмента: <b id="fragDurLabel">${fmt((s.trimEnd ?? 0) - s.trimStart)}</b></div>
+    <div class="note">Введите секунды (например, 12.5) или задайте точку ползунком. Длительность: <b id="fragDurLabel">${fmt((s.trimEnd ?? 0) - s.trimStart)}</b></div>
     <div class="btn-row">
       <button id="btnSetIn">⏺ In по позиции воспроизведения</button>
       <button id="btnSetOut">⏺ Out по позиции воспроизведения</button>
       <button id="btnResetTrim">↺ Сбросить (весь файл)</button>
     </div>
-    <div class="btn-row">
-      <button class="primary" id="btnAddFragment">＋ Добавить фрагмент в склейку</button>
-    </div>
+    <div class="btn-row"><button class="primary" id="btnAddFragment">＋ Добавить фрагмент в склейку</button></div>
   `;
 
-  const sync = () => {
-    const st = parseFloat($('trimStartNum').value) || 0;
-    const en = parseFloat($('trimEndNum').value) || 0;
-    s.trimStart = Math.max(0, st);
-    s.trimEnd = Math.max(0, en);
-    if (s.trimEnd < s.trimStart + 0.05) s.trimEnd = s.trimStart + 0.05;
-    $('trimStartRange').value = s.trimStart;
-    $('trimEndRange').value = s.trimEnd;
-    $('trimStartNum').value = s.trimStart.toFixed(2);
-    $('trimEndNum').value = s.trimEnd.toFixed(2);
+  const refresh = () => {
+    const startRange = $('trimStartRange');
+    const endRange = $('trimEndRange');
+    if (hasDur) {
+      startRange.value = String(Math.min(s.trimStart, dur));
+      endRange.value = String(Math.min(s.trimEnd, dur));
+    }
     $('fragDurLabel').textContent = fmt(s.trimEnd - s.trimStart);
   };
-  $('trimStartNum').addEventListener('input', sync);
-  $('trimEndNum').addEventListener('input', sync);
-  $('trimStartRange').addEventListener('input', sync);
-  $('trimEndRange').addEventListener('input', sync);
-
-  $('btnSetIn').addEventListener('click', () => {
-    const v = $('preview');
-    if (!v.src) return alert('Сначала загрузите предпросмотр (кнопка «Прослушать фрагмент»)');
-    s.trimStart = v.currentTime;
-    if (s.trimEnd <= s.trimStart) s.trimEnd = s.trimStart + 1;
-    sync();
+  const commitInput = (which) => {
+    const input = $(which === 'start' ? 'trimStartNum' : 'trimEndNum');
+    if (input.value.trim() === '' || !Number.isFinite(Number(input.value))) return;
+    let value = Math.max(0, Number(input.value));
+    if (hasDur) value = Math.min(value, dur);
+    if (which === 'start') {
+      s.trimStart = Math.min(value, s.trimEnd - 0.05);
+      input.value = String(s.trimStart);
+    } else {
+      s.trimEnd = Math.max(value, s.trimStart + 0.05);
+      if (hasDur) s.trimEnd = Math.min(s.trimEnd, dur);
+      input.value = String(s.trimEnd);
+    }
+    refresh();
+  };
+  $('trimStartNum').addEventListener('change', () => commitInput('start'));
+  $('trimEndNum').addEventListener('change', () => commitInput('end'));
+  $('trimStartRange').addEventListener('input', (e) => {
+    s.trimStart = Math.min(Number(e.target.value), s.trimEnd - 0.05);
+    $('trimStartNum').value = String(s.trimStart);
+    refresh();
   });
-  $('btnSetOut').addEventListener('click', () => {
-    const v = $('preview');
-    if (!v.src) return alert('Сначала загрузите предпросмотр');
-    s.trimEnd = v.currentTime;
-    if (s.trimEnd <= s.trimStart) s.trimStart = Math.max(0, s.trimEnd - 1);
-    sync();
+  $('trimEndRange').addEventListener('input', (e) => {
+    s.trimEnd = Math.max(Number(e.target.value), s.trimStart + 0.05);
+    $('trimEndNum').value = String(s.trimEnd);
+    refresh();
   });
+  const setMarker = (which) => {
+    const v = $('preview');
+    if (!v.currentSrc || v.readyState < 1 || v.currentSrc !== new URL(s.url, location.href).href) {
+      alert('Сначала выберите эту дорожку и дождитесь загрузки предпросмотра.');
+      return;
+    }
+    let time = Math.max(0, v.currentTime);
+    if (hasDur) time = Math.min(time, dur);
+    if (which === 'start') {
+      s.trimStart = Math.min(time, s.trimEnd - 0.05);
+      $('trimStartNum').value = String(s.trimStart);
+    } else {
+      s.trimEnd = Math.max(time, s.trimStart + 0.05);
+      if (hasDur) s.trimEnd = Math.min(s.trimEnd, dur);
+      $('trimEndNum').value = String(s.trimEnd);
+    }
+    refresh();
+  };
+  $('btnSetIn').addEventListener('click', () => setMarker('start'));
+  $('btnSetOut').addEventListener('click', () => setMarker('end'));
   $('btnResetTrim').addEventListener('click', () => {
     s.trimStart = 0;
-    s.trimEnd = s.duration ?? 0;
-    sync();
+    if (hasDur) s.trimEnd = dur;
+    $('trimStartNum').value = '0';
+    $('trimEndNum').value = hasDur ? String(dur) : '';
+    refresh();
   });
-  $('btnAddFragment').addEventListener('click', () => addFragmentFromTrim());
+  $('btnAddFragment').addEventListener('click', () => {
+    commitInput('start'); commitInput('end'); addFragmentFromTrim();
+  });
 }
 
 function renderTimeline() {

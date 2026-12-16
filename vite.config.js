@@ -1,6 +1,10 @@
 import { defineConfig } from 'vite';
 
 export default defineConfig({
+  // @ffmpeg/ffmpeg creates its worker at runtime; pre-bundling breaks Vite's worker URL.
+  optimizeDeps: {
+    exclude: ['@ffmpeg/ffmpeg']
+  },
   server: {
     allowedHosts: true,
     host: '0.0.0.0',
