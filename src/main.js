@@ -184,8 +184,10 @@ function renderTrimEditor() {
         <div class="slider-labels"><span>0</span><span>${hasDur ? fmt(dur) : '?'}</span></div>
       </div>
     </div>
-    <div class="note">Введите секунды (например, 12.5) или задайте точку ползунком. Длительность: <b id="fragDurLabel">${fmt((s.trimEnd ?? 0) - s.trimStart)}</b></div>
+    ${hasDur && s.kind === 'video' ? `<div class="keyframe-map"><div class="keyframe-rail" id="keyframeRail">${(s.keyframes || []).map((t) => `<i title="Ключевой кадр ${fmt(t)}" style="left:${Math.max(0, Math.min(100, t / dur * 100))}%"></i>`).join('')}</div><div class="hint" id="keyframeHint">${s.keyframes ? `${s.keyframes.length} ключевых кадров отмечено точками` : 'Чтобы увидеть места возможной обрезки без перекодирования, найдите ключевые кадры.'}</div></div>` : ''}
+    <div class="note">Введите секунды (например, 12.5) или задайте точку ползунком. Фрагмент: <b id="fragDurLabel">${fmt((s.trimEnd ?? 0) - s.trimStart)}</b></div>
     <div class="btn-row">
+      ${hasDur && s.kind === 'video' ? '<button id="btnKeyframes">🔎 Найти ключевые кадры</button>' : ''}
       <button id="btnSetIn">⏺ In по позиции воспроизведения</button>
       <button id="btnSetOut">⏺ Out по позиции воспроизведения</button>
       <button id="btnResetTrim">↺ Сбросить (весь файл)</button>
@@ -208,10 +210,10 @@ function renderTrimEditor() {
     let value = Math.max(0, Number(input.value));
     if (hasDur) value = Math.min(value, dur);
     if (which === 'start') {
-      s.trimStart = Math.min(value, s.trimEnd - 0.05);
+      s.trimStart = Math.min(value, Math.max(0, s.trimEnd - 0.000001));
       input.value = String(s.trimStart);
     } else {
-      s.trimEnd = Math.max(value, s.trimStart + 0.05);
+      s.trimEnd = Math.max(value, s.trimStart + 0.000001);
       if (hasDur) s.trimEnd = Math.min(s.trimEnd, dur);
       input.value = String(s.trimEnd);
     }
@@ -220,12 +222,12 @@ function renderTrimEditor() {
   $('trimStartNum').addEventListener('change', () => commitInput('start'));
   $('trimEndNum').addEventListener('change', () => commitInput('end'));
   $('trimStartRange').addEventListener('input', (e) => {
-    s.trimStart = Math.min(Number(e.target.value), s.trimEnd - 0.05);
+    s.trimStart = Math.min(Number(e.target.value), Math.max(0, s.trimEnd - 0.000001));
     $('trimStartNum').value = String(s.trimStart);
     refresh();
   });
   $('trimEndRange').addEventListener('input', (e) => {
-    s.trimEnd = Math.max(Number(e.target.value), s.trimStart + 0.05);
+    s.trimEnd = Math.max(Number(e.target.value), s.trimStart + 0.000001);
     $('trimEndNum').value = String(s.trimEnd);
     refresh();
   });
@@ -238,15 +240,16 @@ function renderTrimEditor() {
     let time = Math.max(0, v.currentTime);
     if (hasDur) time = Math.min(time, dur);
     if (which === 'start') {
-      s.trimStart = Math.min(time, s.trimEnd - 0.05);
+      s.trimStart = Math.min(time, Math.max(0, s.trimEnd - 0.000001));
       $('trimStartNum').value = String(s.trimStart);
     } else {
-      s.trimEnd = Math.max(time, s.trimStart + 0.05);
+      s.trimEnd = Math.max(time, s.trimStart + 0.000001);
       if (hasDur) s.trimEnd = Math.min(s.trimEnd, dur);
       $('trimEndNum').value = String(s.trimEnd);
     }
     refresh();
   };
+  $('btnKeyframes')?.addEventListener('click', () => scanKeyframes(s));
   $('btnSetIn').addEventListener('click', () => setMarker('start'));
   $('btnSetOut').addEventListener('click', () => setMarker('end'));
   $('btnResetTrim').addEventListener('click', () => {
@@ -356,7 +359,7 @@ function selectSource(id) {
 function addFragmentFromTrim() {
   const s = getSource(selectedSourceId);
   if (!s) return alert('Выберите дорожку');
-  if (s.trimEnd - s.trimStart < 0.05) return alert('Фрагмент слишком короткий (минимум 0.05 сек)');
+  if (!(s.trimEnd > s.trimStart)) return alert('Время окончания должно быть позже времени начала.');
   fragments.push({ id: uid(), sourceId: s.id, start: s.trimStart, end: s.trimEnd });
   renderTimeline();
 }
@@ -404,6 +407,7 @@ async function addFiles(fileList) {
       trimEnd: duration ?? 0,
       color: PALETTE[sources.length % PALETTE.length],
       codecInfo: null,
+      keyframes: null,
     };
     sources.push(s);
     if (!selectedSourceId) selectedSourceId = s.id;
@@ -518,6 +522,32 @@ async function ensureFFmpeg() {
   return ffmpeg;
 }
 
+async function scanKeyframes(s) {
+  const button = $('btnKeyframes');
+  if (button) { button.disabled = true; button.textContent = '⏳ Анализ кадр за кадром…'; }
+  try {
+    const ff = await ensureFFmpeg();
+    const memName = `keyframes_${s.id}.${s.ext}`;
+    try { await ff.deleteFile(memName); } catch {}
+    await ff.writeFile(memName, await fetchFile(s.file));
+    const before = logLines.length;
+    try {
+      await ff.exec(['-i', memName, '-vf', "select='eq(pict_type,I)',showinfo", '-an', '-f', 'null', '-']);
+    } catch (err) { log(`Кадровый анализ: ${err.message || err}`); }
+    const text = logLines.slice(before).join('\n');
+    const times = [...text.matchAll(/pts_time:\s*(-?[\d.]+)/g)].map((m) => Number(m[1])).filter((t) => Number.isFinite(t) && t >= 0 && (s.duration == null || t <= s.duration));
+    s.keyframes = [...new Set(times.map((t) => Number(t.toFixed(4))))].sort((a, b) => a - b);
+    try { await ff.deleteFile(memName); } catch {}
+    renderTrimEditor();
+    $('exportStatus').textContent = s.keyframes.length ? `Найдено ключевых кадров: ${s.keyframes.length}. Точки на шкале показывают кадры, к которым обычно привязывается stream-copy обрезка.` : 'Ключевые кадры не найдены; проверьте лог FFmpeg.';
+  } catch (err) {
+    $('exportStatus').textContent = `Не удалось просканировать ключевые кадры: ${err.message || err}`;
+  } finally {
+    const currentButton = $('btnKeyframes');
+    if (currentButton) { currentButton.disabled = false; currentButton.textContent = '🔎 Найти ключевые кадры'; }
+  }
+}
+
 async function probeSource(s) {
   const ff = await ensureFFmpeg();
   const memName = `probe_${s.id}.${s.ext}`;
@@ -560,7 +590,7 @@ async function probeDuration(id) {
 async function exportVideo() {
   if (!fragments.length) return alert('Склейка пуста — добавьте хотя бы один фрагмент');
   for (const f of fragments) {
-    if (f.end - f.start < 0.05) return alert('Есть фрагмент короче 0.05 сек');
+    if (!(f.end > f.start)) return alert('Есть фрагмент с нулевой длительностью');
     if (!getSource(f.sourceId)) return alert('Есть фрагмент с удалённой дорожкой');
   }
   const btn = $('btnExport');
@@ -607,11 +637,11 @@ async function exportVideo() {
       const fragName = `frag_${i}.${s.ext}`;
       fragNames.push(fragName);
       try { await ff.deleteFile(fragName); } catch {}
-      const dur = (f.end - f.start).toFixed(3);
+      const dur = (f.end - f.start).toFixed(6);
       $('exportStatus').textContent = `Нарезка фрагмента ${i + 1}/${fragments.length}: ${fmt(f.start)} → ${fmt(f.end)} (без перекодирования)…`;
       $('progress').value = Math.round((i / fragments.length) * 80);
       const code = await ff.exec([
-        '-ss', f.start.toFixed(3),
+        '-ss', f.start.toFixed(6),
         '-i', memNameBySource.get(f.sourceId),
         '-t', dur,
         '-c', 'copy',
